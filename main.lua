@@ -1,0 +1,78 @@
+-- Enhancement.gg BedWars entrypoint
+-- Maintained by enhancementx
+
+local GAME_ID = 2619619496
+local DIRECTORY = "Enhancement.gg"
+local SOURCE_PATH = DIRECTORY .. "/games/bedwars.luau"
+local INIT_URL = "https://raw.githubusercontent.com/enhancementx/bwenhancement/main/init.lua"
+
+if game.GameId ~= GAME_ID then
+    warn("[Enhancement.gg] unsupported experience (GameId " .. tostring(game.GameId) .. ")")
+    return
+end
+
+if shared.EnhancementCoreStarting then
+    warn("[Enhancement.gg] another startup is already running")
+    return
+end
+shared.EnhancementCoreStarting = true
+
+local function finishStartup()
+    shared.EnhancementCoreStarting = nil
+end
+
+local function traceError(err)
+    if debug and type(debug.traceback) == "function" then
+        return debug.traceback(tostring(err), 2)
+    end
+    return tostring(err)
+end
+
+local function run()
+    -- Shut down an existing Vape-compatible runtime before starting a new copy.
+    if shared.vape then
+        pcall(function()
+            shared.vape:Uninject()
+        end)
+        shared.vape = nil
+    end
+
+    -- Re-run the GitHub bootstrap after a teleport so the current repository
+    -- version is checked again when the next place finishes loading.
+    local queueOnTeleport = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
+    if queueOnTeleport and not shared.EnhancementTeleportQueued then
+        shared.EnhancementTeleportQueued = true
+        local queuedSource = 'if not game:IsLoaded() then game.Loaded:Wait() end; loadstring(game:HttpGet("'
+            .. INIT_URL
+            .. '", true))()'
+        local success, queueError = pcall(queueOnTeleport, queuedSource)
+        if not success then
+            warn("[Enhancement.gg] teleport bootstrap could not be queued: " .. tostring(queueError))
+            shared.EnhancementTeleportQueued = nil
+        end
+    end
+
+    if type(readfile) ~= "function" then
+        error("executor does not expose readfile", 0)
+    end
+    local readOk, source = pcall(readfile, SOURCE_PATH)
+    if not readOk or type(source) ~= "string" or #source == 0 then
+        error("BedWars source could not be read from " .. SOURCE_PATH .. ": " .. tostring(source), 0)
+    end
+
+    local chunk, compileError = loadstring(source, "Enhancement.gg/BedWars")
+    if not chunk then
+        error("BedWars source compile failed: " .. tostring(compileError), 0)
+    end
+
+    warn("[Enhancement.gg] BedWars source compiled; starting UI and modules...")
+    return chunk()
+end
+
+local ok, result = xpcall(run, traceError)
+finishStartup()
+if not ok then
+    warn("[Enhancement.gg] entrypoint failed:\n" .. tostring(result))
+    error("[Enhancement.gg] entrypoint failed; see the error above", 0)
+end
+return result
