@@ -1,6 +1,3 @@
--- Enhancement.gg BedWars entrypoint
--- Maintained by enhancementx
-
 local GAME_ID = 2619619496
 local DIRECTORY = "Enhancement.gg"
 local SOURCE_PATH = DIRECTORY .. "/games/bedwars.luau"
@@ -8,6 +5,11 @@ local INIT_URL = "https://raw.githubusercontent.com/enhancementx/bwenhancement/m
 
 if game.GameId ~= GAME_ID then
     warn("[Enhancement.gg] unsupported experience (GameId " .. tostring(game.GameId) .. ")")
+    return
+end
+
+if type(shared.EnhancementKey) ~= "string" or shared.EnhancementKey == "" then
+    warn("[Enhancement.gg] key check required; run init.lua")
     return
 end
 
@@ -29,22 +31,23 @@ local function traceError(err)
 end
 
 local function run()
-    -- Shut down an existing Vape-compatible runtime before starting a new copy.
+
     if shared.vape then
         pcall(function()
             shared.vape:Uninject()
         end)
         shared.vape = nil
     end
-
-    -- Re-run the GitHub bootstrap after a teleport so the current repository
-    -- version is checked again when the next place finishes loading.
+  
     local queueOnTeleport = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
     if queueOnTeleport and not shared.EnhancementTeleportQueued then
         shared.EnhancementTeleportQueued = true
-        local queuedSource = 'if not game:IsLoaded() then game.Loaded:Wait() end; loadstring(game:HttpGet("'
-            .. INIT_URL
-            .. '", true))()'
+        -- Carry the key so the autoload passes the check without a kick.
+        local queuedSource = table.concat({
+            "if not game:IsLoaded() then game.Loaded:Wait() end\n",
+            "local source = game:HttpGet(", string.format("%q", INIT_URL), ", true)\n",
+            "loadstring(source)({ Key = ", string.format("%q", shared.EnhancementKey), ", Autoload = true })\n",
+        })
         local success, queueError = pcall(queueOnTeleport, queuedSource)
         if not success then
             warn("[Enhancement.gg] teleport bootstrap could not be queued: " .. tostring(queueError))
