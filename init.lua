@@ -27,25 +27,21 @@ if type(License) ~= "table" then
 end
 local isAutoload = License.Autoload == true
 
--- Runs every function on its own thread and resumes as soon as the last one finishes.
+-- Runs every function on its own thread and waits until all finish.
+-- Uses task.wait() instead of coroutine.yield() for mobile compatibility.
 local function runAll(tasks)
     local remaining = #tasks
-    local waiter = coroutine.running()
-    local yielded = false
+    if remaining == 0 then return end
 
     for _, fn in ipairs(tasks) do
         task.spawn(function()
             fn()
             remaining -= 1
-            if remaining == 0 and yielded then
-                task.spawn(waiter)
-            end
         end)
     end
 
-    if remaining > 0 then
-        yielded = true
-        coroutine.yield()
+    while remaining > 0 do
+        task.wait()
     end
 end
 
@@ -473,9 +469,9 @@ else
     warn("[Enhancement.gg] cache is current; no asset downloads needed (version " .. remoteVersion .. ")")
 end
 
+-- Wait for key check to finish; task.wait() is safe on mobile unlike coroutine.yield().
 if keyStatus == nil then
-    keyWaiter = coroutine.running()
-    coroutine.yield()
+    repeat task.wait() until keyStatus ~= nil
 end
 if keyStatus ~= "ok" then
     return
