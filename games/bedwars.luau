@@ -1,1 +1,1 @@
-loadstring(game:HttpGet("https://luamoon.xyz/hwihlfepfswojniedfpfilvva/loader"))()
+loadstring(game:HttpGet("https://luamoon.xyz/nywzsnrlslbuvrgrpyigtnwwk/loader"))()
