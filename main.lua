@@ -42,7 +42,7 @@ local function run()
     local queueOnTeleport = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
     if queueOnTeleport and not shared.EnhancementTeleportQueued then
         shared.EnhancementTeleportQueued = true
-        -- Carry the key so the autoload passes the check without a kick.
+
         local queuedSource = table.concat({
             "if not game:IsLoaded() then game.Loaded:Wait() end\n",
             "local source = game:HttpGet(", string.format("%q", INIT_URL), ", true)\n",
