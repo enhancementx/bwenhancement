@@ -8,12 +8,7 @@ if game.GameId ~= GAME_ID then
     return
 end
 
--- Resolve key from all locations script.lua may have stored it.
-shared.EnhancementKey = (type(shared.EnhancementKey) == "string" and shared.EnhancementKey ~= "" and shared.EnhancementKey)
-    or (type(shared.EnhancementV4Key) == "string" and shared.EnhancementV4Key ~= "" and shared.EnhancementV4Key)
-    or nil
-
-if not shared.EnhancementKey then
+if type(shared.EnhancementKey) ~= "string" or shared.EnhancementKey == "" then
     warn("[Enhancement.gg] key check required; run init.lua")
     return
 end
@@ -47,24 +42,16 @@ local function run()
     local queueOnTeleport = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
     if queueOnTeleport and not shared.EnhancementTeleportQueued then
         shared.EnhancementTeleportQueued = true
-        -- Snapshot key now so the queued string always has a valid non-empty key.
-        local keySnapshot = shared.EnhancementKey
-        if type(keySnapshot) ~= "string" or keySnapshot == "" then
-            warn("[Enhancement.gg] teleport queue skipped: key is missing at queue time")
+        -- Carry the key so the autoload passes the check without a kick.
+        local queuedSource = table.concat({
+            "if not game:IsLoaded() then game.Loaded:Wait() end\n",
+            "local source = game:HttpGet(", string.format("%q", INIT_URL), ", true)\n",
+            "loadstring(source)({ Key = ", string.format("%q", shared.EnhancementKey), ", Autoload = true })\n",
+        })
+        local success, queueError = pcall(queueOnTeleport, queuedSource)
+        if not success then
+            warn("[Enhancement.gg] teleport bootstrap could not be queued: " .. tostring(queueError))
             shared.EnhancementTeleportQueued = nil
-        else
-            local queuedSource = table.concat({
-                "if not game:IsLoaded() then game.Loaded:Wait() end\n",
-                "shared.EnhancementKey = ", string.format("%q", keySnapshot), "\n",
-                "shared.EnhancementV4Key = ", string.format("%q", keySnapshot), "\n",
-                "local source = game:HttpGet(", string.format("%q", INIT_URL), ", true)\n",
-                "loadstring(source)({ Key = ", string.format("%q", keySnapshot), ", Autoload = true })\n",
-            })
-            local success, queueError = pcall(queueOnTeleport, queuedSource)
-            if not success then
-                warn("[Enhancement.gg] teleport bootstrap could not be queued: " .. tostring(queueError))
-                shared.EnhancementTeleportQueued = nil
-            end
         end
     end
 
