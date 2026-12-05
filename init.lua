@@ -2,6 +2,7 @@
 -- Enhancement.gg fast bootstrap
 -- Downloads only files that are missing or differ from the published manifest.
 
+local startArgs = ...
 if not game:IsLoaded() then
     game.Loaded:Wait()
 end
@@ -22,6 +23,15 @@ if game.GameId ~= SUPPORTED_GAME_ID then
     warn("[Enhancement.gg] unsupported experience (GameId " .. tostring(game.GameId) .. ")")
     return
 end
+
+local startKey = type(startArgs) == "table" and startArgs.Key
+    or (getgenv and getgenv().Key)
+    or shared.EnhancementKey
+if type(startKey) ~= "string" or startKey == "" then
+    warn("[Enhancement.gg] no key provided")
+    return
+end
+shared.EnhancementKey = startKey
 
 if type(isfile) ~= "function" or type(isfolder) ~= "function"
     or type(makefolder) ~= "function" or type(readfile) ~= "function"
