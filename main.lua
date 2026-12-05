@@ -40,19 +40,40 @@ local function run()
     end
   
     local queueOnTeleport = queue_on_teleport or queueonteleport or (syn and syn.queue_on_teleport)
-    if queueOnTeleport and not shared.EnhancementTeleportQueued then
-        shared.EnhancementTeleportQueued = true
-        -- Carry the key so the autoload passes the check without a kick.
-        local queuedSource = table.concat({
-            "if not game:IsLoaded() then game.Loaded:Wait() end\n",
-            "local source = game:HttpGet(", string.format("%q", INIT_URL), ", true)\n",
-            "loadstring(source)({ Key = ", string.format("%q", shared.EnhancementKey), ", Autoload = true })\n",
-        })
-        local success, queueError = pcall(queueOnTeleport, queuedSource)
-        if not success then
-            warn("[Enhancement.gg] teleport bootstrap could not be queued: " .. tostring(queueError))
-            shared.EnhancementTeleportQueued = nil
+    local teleportKey = shared.EnhancementKey or shared.EnhancementV4Key
+    if type(teleportKey) == "string" and teleportKey ~= "" then
+        shared.EnhancementKey = teleportKey
+        shared.EnhancementV4Key = teleportKey
+        if queueOnTeleport and not shared.EnhancementTeleportQueued then
+            shared.EnhancementTeleportQueued = true
+            -- Reset the guard after teleport so a later match can queue again.
+            -- Pass the key through both the environment and init's License table.
+            local queuedSource = table.concat({
+                "if not game:IsLoaded() then game.Loaded:Wait() end\n",
+                "shared.EnhancementTeleportQueued = nil\n",
+                "local k = ", string.format("%q", teleportKey), "\n",
+                "local e = (getgenv and getgenv()) or _G\n",
+                "e.script_key = k; e.EnhancementKey = k; e.EnhancementV4Key = k\n",
+                "_G.script_key = k; _G.EnhancementKey = k; shared.script_key = k; shared.EnhancementKey = k; shared.EnhancementV4Key = k\n",
+                "task.wait(1)\n",
+                "local url = ", string.format("%q", INIT_URL), " .. '?t=' .. tostring(os.time())\n",
+                "local source\n",
+                "local rq = request or http_request or (syn and syn.request)\n",
+                "if type(rq) == 'function' then local ok, res = pcall(rq, { Url = url, Method = 'GET' }); if ok and type(res) == 'table' and res.StatusCode == 200 and type(res.Body) == 'string' and #res.Body > 1000 then source = res.Body end end\n",
+                "if not source then local ok, body = pcall(game.HttpGet, game, url, true); if ok and type(body) == 'string' and #body > 1000 then source = body end end\n",
+                "if not source then warn('[Enhancement.gg] teleport init download failed (empty or incomplete response)'); return end\n",
+                "local chunk, err = loadstring(source, 'Enhancement.gg/teleport-init')\n",
+                "if not chunk then warn('[Enhancement.gg] teleport init compile failed: ' .. tostring(err)); return end\n",
+                "chunk({ Key = k, Autoload = true })\n",
+            })
+            local success, queueError = pcall(queueOnTeleport, queuedSource)
+            if not success then
+                warn("[Enhancement.gg] teleport bootstrap could not be queued: " .. tostring(queueError))
+                shared.EnhancementTeleportQueued = nil
+            end
         end
+    else
+        warn("[Enhancement.gg] key is unavailable; teleport autoload was not queued")
     end
 
     if type(readfile) ~= "function" then
