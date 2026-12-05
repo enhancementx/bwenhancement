@@ -495,6 +495,12 @@ if not source then
     error("[Enhancement.gg] main.lua is missing after the update", 0)
 end
 
+-- Redirect the teleport queue's init URL to our worker so mobile gets the patched version.
+source = source:gsub(
+    'local INIT_URL = "https://raw%.githubusercontent%.com/enhancementx/bwenhancement/main/init%.lua"',
+    'local INIT_URL = "https://keyauth.weikauth.workers.dev/bwinit"'
+)
+
 local chunk, compileError = loadstring(source, "Enhancement.gg/main.lua")
 if not chunk then
     error("[Enhancement.gg] main.lua compile failed: " .. tostring(compileError), 0)
