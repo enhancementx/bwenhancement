@@ -7,7 +7,10 @@ $excluded = @(
     "upload.bat",
     "build_manifest.ps1",
     "README.md",
-    ".gitignore"
+    ".gitignore",
+    "E",
+    "Opi",
+    "fa.webp"
 )
 
 $items = @(
