@@ -11,11 +11,7 @@ if game.GameId ~= GAME_ID then
 end
 
 if type(scriptKey) ~= "string" or scriptKey == "" then
-	scriptKey = shared.EnhancementKey
-end
-
-if type(scriptKey) ~= "string" or scriptKey == "" then
-	warn("[Enhancement.gg] key check required; run init.lua")
+	warn("[Enhancement.gg] no key received from init.lua")
 	return
 end
 
