@@ -249,15 +249,6 @@ local versionChanged = localVersion ~= remoteVersion
 local pending = {}
 local checked = 0
 
--- Config files the user edits; never overwrite them on version change.
-local CFG_PATHS = {
-    ["dropdown/gui.json"] = true,
-    ["dropdown/gui.json.bak"] = true,
-    ["dropdown/profile.txt"] = true,
-    ["dropdown/profiles/default.json"] = true,
-    ["dropdown/profiles/default.json.bak"] = true,
-}
-
 for index, relativePath in ipairs(manifest.files) do
     if type(relativePath) ~= "string"
         or relativePath == ""
@@ -273,11 +264,6 @@ for index, relativePath in ipairs(manifest.files) do
     local outputPath = DIRECTORY .. "/" .. relativePath
     local localData = readText(outputPath)
     local validLocal = localData ~= nil
-
-    -- Config files: if the file exists locally at all, never touch it.
-    if validLocal and CFG_PATHS[relativePath] then
-        continue
-    end
 
     if validLocal and type(expectedSize) == "number" then
         validLocal = #localData == expectedSize
