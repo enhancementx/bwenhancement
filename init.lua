@@ -13,7 +13,7 @@ local MAX_CONCURRENT_DOWNLOADS = 10
 local DOWNLOAD_RETRIES = 2
 local AUTH_URL = "https://keyauth.weikauth.workers.dev/auth"
 local AUTH_GAME = "bedwars"
-local AUTH_RETRIES = 2
+local AUTH_RETRIES = 3
 
 local HttpService = game:GetService("HttpService")
 local analyticsService = game:GetService("RbxAnalyticsService")
@@ -75,11 +75,19 @@ end
 local function getHwid()
     if type(gethwid) == "function" then
         local ok, id = pcall(gethwid)
-        if ok and id then
+        if ok and id ~= nil and tostring(id) ~= "" then
             return tostring(id)
         end
     end
-    return analyticsService:GetClientId()
+
+    local ok, id = pcall(function()
+        return analyticsService:GetClientId()
+    end)
+    if ok and id ~= nil and tostring(id) ~= "" then
+        return tostring(id)
+    end
+
+    return nil
 end
 
 -- Kicks on a bad key. During teleport autoload it only warns and aborts.
@@ -98,7 +106,19 @@ local function checkKey(key)
         return "offline", "executor has no request function"
     end
 
-    local body = HttpService:JSONEncode({ key = key, hwid = getHwid(), game = AUTH_GAME })
+    local hwid = getHwid()
+    if not hwid then
+        return "offline", "could not obtain a hardware/client id"
+    end
+
+    local encoded, body = pcall(HttpService.JSONEncode, HttpService, {
+        key = key,
+        hwid = hwid,
+        game = AUTH_GAME,
+    })
+    if not encoded or type(body) ~= "string" then
+        return "offline", "could not encode the authentication request"
+    end
 
     for attempt = 1, AUTH_RETRIES do
         local sent, response = pcall(httpRequest, {
@@ -122,6 +142,9 @@ local function checkKey(key)
             end
         end
 
+        if attempt < AUTH_RETRIES then
+            task.wait(0.5)
+        end
     end
 
     return "offline", "auth server unreachable"
@@ -129,8 +152,13 @@ end
 
 local scriptKey = trimKey(License.Key)
     or trimKey(globalEnv.script_key)
+    or trimKey(globalEnv.EnhancementKey)
+    or trimKey(globalEnv.EnhancementV4Key)
     or trimKey(_G.script_key)
+    or trimKey(_G.EnhancementKey)
     or trimKey(shared.script_key)
+    or trimKey(shared.EnhancementKey)
+    or trimKey(shared.EnhancementV4Key)
 
 if not scriptKey then
     denyAccess("No key provided.")
@@ -142,7 +170,13 @@ local keyStatus = nil
 local keyWaiter = nil
 
 task.spawn(function()
-    local status, message = checkKey(scriptKey)
+    local callOk, status, message = pcall(checkKey, scriptKey)
+    if not callOk then
+        local authError = status
+        status = "offline"
+        message = "authentication task failed: " .. tostring(authError)
+    end
+
     keyStatus = status
 
     if keyWaiter then
@@ -156,12 +190,26 @@ task.spawn(function()
     end
 end)
 
+local downloadRequest = request or http_request or (syn and syn.request)
+
 local function httpGet(url)
-    local success, result = pcall(game.HttpGet, game, url, true)
-    if not success or type(result) ~= "string" or #result == 0 then
-        error("download failed: " .. url .. " (" .. tostring(result) .. ")", 0)
+    local lastError = "no response"
+
+    if type(downloadRequest) == "function" then
+        local requested, response = pcall(downloadRequest, { Url = url, Method = "GET" })
+        if requested and type(response) == "table" and response.StatusCode == 200
+            and type(response.Body) == "string" and #response.Body > 0 then
+            return response.Body
+        end
+        lastError = requested and ("HTTP " .. tostring(response and response.StatusCode)) or tostring(response)
     end
-    return result
+
+    local success, result = pcall(game.HttpGet, game, url, true)
+    if success and type(result) == "string" and #result > 0 then
+        return result
+    end
+
+    error("download failed: " .. url .. " (request: " .. lastError .. "; HttpGet: " .. tostring(result) .. ")", 0)
 end
 
 local function ensureFolder(path)
@@ -194,9 +242,8 @@ local function readText(path)
     return success and type(value) == "string" and value or nil
 end
 
--- Adler-32 is used only to compare the local cache with the manifest when
--- the repository version changes. It is much cheaper than re-downloading
--- every file just because version.txt was incremented.
+-- Adler-32 verifies immutable cache files on every launch. This is much
+-- cheaper than network downloads and catches same-size partial/corrupt files.
 local function checksum(data)
     local a, b = 1, 0
     local length = #data
@@ -221,10 +268,10 @@ ensureFolder(DIRECTORY)
 local versionOk, remoteVersion, manifestOk, manifestText
 runAll({
     function()
-        versionOk, remoteVersion = pcall(httpGet, VERSION_URL)
+        versionOk, remoteVersion = pcall(httpGet, VERSION_URL .. "?t=" .. tostring(os.time()))
     end,
     function()
-        manifestOk, manifestText = pcall(httpGet, MANIFEST_URL)
+        manifestOk, manifestText = pcall(httpGet, MANIFEST_URL .. "?t=" .. tostring(os.time()))
     end,
 })
 
@@ -247,7 +294,18 @@ local checksums = type(manifest.checksums) == "table" and manifest.checksums or 
 local localVersion = (readText(VERSION_PATH) or ""):gsub("%s+$", "")
 local versionChanged = localVersion ~= remoteVersion
 local pending = {}
+local pendingPaths = {}
 local checked = 0
+
+-- These are mutable user settings, not release assets. They are seeded from
+-- GitHub only when absent; repository version bumps must never replace them.
+local function isUserDataPath(path)
+    return path == "dropdown/gui.json"
+        or path == "dropdown/gui.json.bak"
+        or path == "dropdown/profile.txt"
+        or path:match("^dropdown/profiles/[^/]+%.json$") ~= nil
+        or path:match("^dropdown/profiles/[^/]+%.json%.bak$") ~= nil
+end
 
 for index, relativePath in ipairs(manifest.files) do
     if type(relativePath) ~= "string"
@@ -263,16 +321,19 @@ for index, relativePath in ipairs(manifest.files) do
     local expectedChecksum = checksums[relativePath]
     local outputPath = DIRECTORY .. "/" .. relativePath
     local localData = readText(outputPath)
-    local validLocal = localData ~= nil
+    local userData = isUserDataPath(relativePath)
+    local validLocal = localData ~= nil and (not userData or #localData > 0)
 
-    if validLocal and type(expectedSize) == "number" then
+    -- Existing profiles/GUI settings are user-owned. Do not size/hash-validate
+    -- them against repository defaults, even after a version change.
+    if validLocal and not userData and type(expectedSize) == "number" then
         validLocal = #localData == expectedSize
     end
 
-    if validLocal and versionChanged then
+    if validLocal and not userData then
         if type(expectedChecksum) == "string" then
             validLocal = checksum(localData) == expectedChecksum
-        else
+        elseif versionChanged then
             validLocal = false
         end
     end
@@ -284,8 +345,34 @@ for index, relativePath in ipairs(manifest.files) do
             size = expectedSize,
             checksum = expectedChecksum,
         }
+        pendingPaths[relativePath] = true
     end
     checked += 1
+end
+
+-- Seed the standard config files once on a clean install. build_manifest.ps1
+-- excludes these paths so custom profiles never become release-managed files.
+local USER_DATA_SEEDS = {
+    "dropdown/gui.json",
+    "dropdown/gui.json.bak",
+    "dropdown/profile.txt",
+    "dropdown/profiles/default.json",
+    "dropdown/profiles/default.json.bak",
+}
+for _, relativePath in ipairs(USER_DATA_SEEDS) do
+    local outputPath = DIRECTORY .. "/" .. relativePath
+    local existing = readText(outputPath)
+    if (existing == nil or #existing == 0) and not pendingPaths[relativePath] then
+        pending[#pending + 1] = {
+            path = relativePath,
+            output = outputPath,
+            size = nil,
+            checksum = nil,
+            userData = true,
+        }
+        pendingPaths[relativePath] = true
+        checked += 1
+    end
 end
 
 local downloaded = 0
@@ -394,13 +481,18 @@ if keyStatus ~= "ok" then
     return
 end
 
--- Drop the plain env copies so a later bare run of init.lua has to supply a key again.
-globalEnv.script_key = nil
-_G.script_key = nil
-shared.script_key = nil
+-- Keep the authenticated key aliases available to the downstream game loader.
+-- Some loader builds still read getgenv().script_key rather than License.Key.
+globalEnv.script_key = scriptKey
+globalEnv.EnhancementKey = scriptKey
+globalEnv.EnhancementV4Key = scriptKey
+_G.script_key = scriptKey
+_G.EnhancementKey = scriptKey
+shared.script_key = scriptKey
+shared.EnhancementKey = scriptKey
+shared.EnhancementV4Key = scriptKey
 
 -- main.lua reads this for the teleport autoload queue.
-shared.EnhancementKey = scriptKey
 
 local source = readText(MAIN_PATH)
 if not source then
