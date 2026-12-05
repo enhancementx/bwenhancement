@@ -2,7 +2,6 @@
 -- Enhancement.gg fast bootstrap
 -- Downloads only files that are missing or differ from the published manifest.
 
-local startArgs = ...
 if not game:IsLoaded() then
     game.Loaded:Wait()
 end
@@ -16,22 +15,48 @@ local MAIN_PATH = DIRECTORY .. "/main.lua"
 local VERSION_PATH = DIRECTORY .. "/version.txt"
 local MAX_CONCURRENT_DOWNLOADS = 10
 local DOWNLOAD_RETRIES = 2
+local AUTH_URL = "https://keyauth.weikauth.workers.dev/auth"
+local AUTH_GAME = "bedwars"
+local AUTH_RETRIES = 2
 
 local HttpService = game:GetService("HttpService")
+local analyticsService = game:GetService("RbxAnalyticsService")
+local localPlayer = game:GetService("Players").LocalPlayer
+local globalEnv = (getgenv and getgenv()) or _G
+
+-- License table passed by script.lua / the teleport queue: { Key = "...", Autoload = true }
+local License = ...
+if type(License) ~= "table" then
+    License = {}
+end
+local isAutoload = License.Autoload == true
+
+-- Runs every function on its own thread and resumes as soon as the last one finishes.
+local function runAll(tasks)
+    local remaining = #tasks
+    local waiter = coroutine.running()
+    local yielded = false
+
+    for _, fn in ipairs(tasks) do
+        task.spawn(function()
+            fn()
+            remaining -= 1
+            if remaining == 0 and yielded then
+                task.spawn(waiter)
+            end
+        end)
+    end
+
+    if remaining > 0 then
+        yielded = true
+        coroutine.yield()
+    end
+end
 
 if game.GameId ~= SUPPORTED_GAME_ID then
     warn("[Enhancement.gg] unsupported experience (GameId " .. tostring(game.GameId) .. ")")
     return
 end
-
-local startKey = type(startArgs) == "table" and startArgs.Key
-    or (getgenv and getgenv().Key)
-    or shared.EnhancementKey
-if type(startKey) ~= "string" or startKey == "" then
-    warn("[Enhancement.gg] no key provided")
-    return
-end
-shared.EnhancementKey = startKey
 
 if type(isfile) ~= "function" or type(isfolder) ~= "function"
     or type(makefolder) ~= "function" or type(readfile) ~= "function"
@@ -39,6 +64,101 @@ if type(isfile) ~= "function" or type(isfolder) ~= "function"
 then
     error("[Enhancement.gg] executor is missing a required file or loadstring API", 0)
 end
+
+-- Key check. Runs before anything is downloaded.
+local httpRequest = request or http_request or (syn and syn.request)
+
+local function trimKey(value)
+    if type(value) ~= "string" then
+        return nil
+    end
+    local trimmed = value:match("^%s*(.-)%s*$")
+    return trimmed ~= "" and trimmed or nil
+end
+
+local function getHwid()
+    if type(gethwid) == "function" then
+        local ok, id = pcall(gethwid)
+        if ok and id then
+            return tostring(id)
+        end
+    end
+    return analyticsService:GetClientId()
+end
+
+-- Kicks on a bad key. During teleport autoload it only warns and aborts.
+local function denyAccess(reason)
+    if isAutoload then
+        warn("[Enhancement.gg] " .. reason)
+        return
+    end
+    localPlayer:Kick("[Enhancement.gg] " .. reason)
+    task.wait(9e9)
+end
+
+-- Returns "ok", "denied" or "offline" (+ message). Offline never kicks.
+local function checkKey(key)
+    if type(httpRequest) ~= "function" then
+        return "offline", "executor has no request function"
+    end
+
+    local body = HttpService:JSONEncode({ key = key, hwid = getHwid(), game = AUTH_GAME })
+
+    for attempt = 1, AUTH_RETRIES do
+        local sent, response = pcall(httpRequest, {
+            Url = AUTH_URL,
+            Method = "POST",
+            Headers = { ["Content-Type"] = "application/json" },
+            Body = body,
+        })
+
+        if sent and type(response) == "table" and type(response.Body) == "string" then
+            if response.StatusCode == 429 then
+                return "offline", "too many attempts, wait a moment"
+            end
+
+            local decoded, data = pcall(HttpService.JSONDecode, HttpService, response.Body)
+            if decoded and type(data) == "table" then
+                if data.success then
+                    return "ok"
+                end
+                return "denied", tostring(data.message or "unknown reason")
+            end
+        end
+
+    end
+
+    return "offline", "auth server unreachable"
+end
+
+local scriptKey = trimKey(License.Key)
+    or trimKey(globalEnv.script_key)
+    or trimKey(_G.script_key)
+    or trimKey(shared.script_key)
+
+if not scriptKey then
+    denyAccess("No key provided.")
+    return
+end
+
+-- The check runs on its own thread while the files download. main.lua only starts once it passes.
+local keyStatus = nil
+local keyWaiter = nil
+
+task.spawn(function()
+    local status, message = checkKey(scriptKey)
+    keyStatus = status
+
+    if keyWaiter then
+        task.spawn(keyWaiter)
+    end
+
+    if status == "denied" then
+        denyAccess("Invalid key: " .. tostring(message))
+    elseif status ~= "ok" then
+        warn("[Enhancement.gg] Key check failed: " .. tostring(message))
+    end
+end)
 
 local function httpGet(url)
     local success, result = pcall(game.HttpGet, game, url, true)
@@ -83,22 +203,40 @@ end
 -- every file just because version.txt was incremented.
 local function checksum(data)
     local a, b = 1, 0
-    for index = 1, #data do
-        a = (a + string.byte(data, index)) % 65521
-        b = (b + a) % 65521
+    local length = #data
+    local index = 1
+
+    while index <= length do
+        local stop = math.min(index + 5551, length)
+        for position = index, stop do
+            a += string.byte(data, position)
+            b += a
+        end
+        a %= 65521
+        b %= 65521
+        index = stop + 1
     end
+
     return string.format("%04x%04x", b, a)
 end
 
 ensureFolder(DIRECTORY)
 
-local versionOk, remoteVersion = pcall(httpGet, VERSION_URL)
+local versionOk, remoteVersion, manifestOk, manifestText
+runAll({
+    function()
+        versionOk, remoteVersion = pcall(httpGet, VERSION_URL)
+    end,
+    function()
+        manifestOk, manifestText = pcall(httpGet, MANIFEST_URL)
+    end,
+})
+
 if not versionOk then
     error("[Enhancement.gg] could not read version.txt: " .. tostring(remoteVersion), 0)
 end
 remoteVersion = remoteVersion:gsub("%s+$", "")
 
-local manifestOk, manifestText = pcall(httpGet, MANIFEST_URL)
 if not manifestOk then
     error("[Enhancement.gg] could not download manifest.json: " .. tostring(manifestText), 0)
 end
@@ -199,9 +337,6 @@ local function downloadOne(item)
             lastError = tostring(contentOrError)
         end
 
-        if attempt < DOWNLOAD_RETRIES then
-            task.wait(0.2 * attempt)
-        end
     end
 
     return false, lastError
@@ -211,8 +346,9 @@ if #pending > 0 then
     warn("[Enhancement.gg] updating " .. #pending .. " of " .. checked .. " files using " .. MAX_CONCURRENT_DOWNLOADS .. " parallel downloads")
 
     local workerCount = math.min(MAX_CONCURRENT_DOWNLOADS, #pending)
+    local workers = {}
     for _ = 1, workerCount do
-        task.spawn(function()
+        workers[#workers + 1] = function()
             while true do
                 nextIndex += 1
                 local index = nextIndex
@@ -233,12 +369,10 @@ if #pending > 0 then
                     warn("[Enhancement.gg] download progress: " .. completed .. "/" .. #pending)
                 end
             end
-        end)
+        end
     end
 
-    while completed < #pending do
-        task.wait(0.05)
-    end
+    runAll(workers)
 end
 
 if #failures > 0 then
@@ -258,6 +392,22 @@ if downloaded > 0 then
 else
     warn("[Enhancement.gg] cache is current; no asset downloads needed (version " .. remoteVersion .. ")")
 end
+
+if keyStatus == nil then
+    keyWaiter = coroutine.running()
+    coroutine.yield()
+end
+if keyStatus ~= "ok" then
+    return
+end
+
+-- Drop the plain env copies so a later bare run of init.lua has to supply a key again.
+globalEnv.script_key = nil
+_G.script_key = nil
+shared.script_key = nil
+
+-- main.lua reads this for the teleport autoload queue.
+shared.EnhancementKey = scriptKey
 
 local source = readText(MAIN_PATH)
 if not source then
